@@ -1,0 +1,87 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun MakeAsciiLog(bytesTarget: I64) -> List[U8] {
+	let sb = StringBuilder.WithCapacity(bytesTarget + 128)
+	let line = "2026-12-29T06:30:00Z INFO edge-01 status=200 latency=1.2ms path=/api/v1/health\r\n"
+	for sb.Len() < bytesTarget {
+		sb.Append(line)
+	}
+	let out = List[U8].WithCapacity(sb.Len())
+	out.AppendSlice(sb.Build().Bytes())
+	out
+}
+
+fun MakeAnsiColored(bytesTarget: I64) -> List[U8] {
+	let sb = StringBuilder.WithCapacity(bytesTarget + 128)
+	let line = "\x1B[1;38;2;34;211;238mINFO\x1B[0m \x1B[32mGET\x1B[0m /nodes \x1B[38;5;214m200\x1B[0m 1.1ms\r\n"
+	for sb.Len() < bytesTarget {
+		sb.Append(line)
+	}
+	let out = List[U8].WithCapacity(sb.Len())
+	out.AppendSlice(sb.Build().Bytes())
+	out
+}
+
+fun MakeUtf8Cjk(bytesTarget: I64) -> List[U8] {
+	let sb = StringBuilder.WithCapacity(bytesTarget + 128)
+	let line = "节点监控状态正常：吞吐量 10.48 GB/s，延迟 1.2ms 🚀\r\n"
+	for sb.Len() < bytesTarget {
+		sb.Append(line)
+	}
+	let out = List[U8].WithCapacity(sb.Len())
+	out.AppendSlice(sb.Build().Bytes())
+	out
+}
+
+@Bench
+fun BenchFeedAsciiLog64KB(b: ^testing.Bench) {
+	let data = MakeAsciiLog(65536)
+	let term = box Terminal.New(120, 40)
+	b.SetBytes(data.Len())
+	b.Iter { =>
+		term.Feed(data.AsSlice())
+		b.Keep(term.CursorRow())
+	}
+}
+
+@Bench
+fun BenchFeedAnsiColored32KB(b: ^testing.Bench) {
+	let data = MakeAnsiColored(32768)
+	let term = box Terminal.New(120, 40)
+	b.SetBytes(data.Len())
+	b.Iter { =>
+		term.Feed(data.AsSlice())
+		b.Keep(term.CursorRow())
+	}
+}
+
+@Bench
+fun BenchFeedUtf8Cjk16KB(b: ^testing.Bench) {
+	let data = MakeUtf8Cjk(16384)
+	let term = box Terminal.New(120, 40)
+	b.SetBytes(data.Len())
+	b.Iter { =>
+		term.Feed(data.AsSlice())
+		b.Keep(term.CursorRow())
+	}
+}
+
+@Bench
+fun BenchScrollback10kLines(b: ^testing.Bench) {
+	let sb = StringBuilder.WithCapacity(120000)
+	var i: I64 = 0
+	for i < 10000 {
+		sb.Append("scroll-line\r\n")
+		i += 1
+	}
+	let data = List[U8].WithCapacity(sb.Len())
+	data.AppendSlice(sb.Build().Bytes())
+	let term = box Terminal.NewWithScrollback(80, 24, 10000)
+	b.SetBytes(data.Len())
+	b.Iter { =>
+		term.Feed(data.AsSlice())
+		b.Keep(term.ScrollbackLen())
+	}
+}

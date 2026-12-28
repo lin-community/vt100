@@ -1,0 +1,192 @@
+//! Paul Williams VT500 state-machine parser with bounded CSI/OSC buffers
+//! and streaming incremental UTF-8 decoder.
+
+/// Hard maximum CSI parameter count (extra parameters trigger `CsiIgnore`).
+pub const MAX_CSI_PARAMS: I64 = 16
+
+/// Hard maximum value for any single CSI numeric parameter.
+pub const MAX_CSI_PARAM_VAL: I64 = 65535
+
+/// Hard maximum CSI/ESC intermediate byte count.
+pub const MAX_CSI_INTERM: I64 = 4
+
+/// Hard maximum OSC string payload bytes (prevents unclosed OSC OOM bombs).
+pub const MAX_OSC_LEN: I64 = 4096
+
+/// Paul Williams VT500 parser states.
+pub enum ParserState {
+	Ground
+	Escape
+	EscapeIntermediate
+	CsiEntry
+	CsiParam
+	CsiIntermediate
+	CsiIgnore
+	OscString
+	DcsPassthrough
+	SosPmApcString
+}
+
+def ParserState: Eq {
+	pub fun Eq(self, other: ParserState) -> Bool {
+		match self {
+			.Ground => match other {
+				.Ground => true
+				_ => false
+			}
+			.Escape => match other {
+				.Escape => true
+				_ => false
+			}
+			.EscapeIntermediate => match other {
+				.EscapeIntermediate => true
+				_ => false
+			}
+			.CsiEntry => match other {
+				.CsiEntry => true
+				_ => false
+			}
+			.CsiParam => match other {
+				.CsiParam => true
+				_ => false
+			}
+			.CsiIntermediate => match other {
+				.CsiIntermediate => true
+				_ => false
+			}
+			.CsiIgnore => match other {
+				.CsiIgnore => true
+				_ => false
+			}
+			.OscString => match other {
+				.OscString => true
+				_ => false
+			}
+			.DcsPassthrough => match other {
+				.DcsPassthrough => true
+				_ => false
+			}
+			.SosPmApcString => match other {
+				.SosPmApcString => true
+				_ => false
+			}
+		}
+	}
+}
+
+/// Streaming VT500 + UTF-8 parser state.
+pub struct VtParser {
+	pub state: ParserState
+	pub params: Array[I64, 16]
+	pub paramCount: I64
+	pub curParam: I64
+	pub hasCurParam: Bool
+	pub paramsOverflow: Bool
+	pub interm: Array[U8, 4]
+	pub intermCount: I64
+	pub privateMarker: U8
+	pub oscBuf: List[U8]
+	pub oscTruncated: Bool
+	// Streaming UTF-8 decoder state.
+	pub utf8Need: I64
+	pub utf8Acc: U32
+	pub utf8Min: U32
+	pub utf8EscPending: Bool
+}
+
+def VtParser {
+	pub fun New() -> VtParser {
+		VtParser{
+			state: .Ground
+			params: Array.Zero()
+			paramCount: 0
+			curParam: 0
+			hasCurParam: false
+			paramsOverflow: false
+			interm: Array.Zero()
+			intermCount: 0
+			privateMarker: 0u8
+			oscBuf: List[U8].WithCapacity(64)
+			oscTruncated: false
+			utf8Need: 0
+			utf8Acc: 0u32
+			utf8Min: 0u32
+			utf8EscPending: false
+		}
+	}
+
+	pub fun ClearParams(var self) {
+		self.paramCount = 0
+		self.curParam = 0
+		self.hasCurParam = false
+		self.paramsOverflow = false
+		self.intermCount = 0
+		self.privateMarker = 0u8
+	}
+
+	pub fun PushParamByte(var self, digit: I64) {
+		self.hasCurParam = true
+		if self.curParam >= MAX_CSI_PARAM_VAL {
+			self.curParam = MAX_CSI_PARAM_VAL
+			return
+		}
+		let next = self.curParam * 10 + digit
+		self.curParam = if next > MAX_CSI_PARAM_VAL {
+			MAX_CSI_PARAM_VAL
+		} else {
+			next
+		}
+	}
+
+	pub fun FinishCurrentParam(var self) {
+		if self.paramCount >= MAX_CSI_PARAMS {
+			self.paramsOverflow = true
+			return
+		}
+		self.params[self.paramCount] = if self.hasCurParam { self.curParam } else { 0 }
+		self.paramCount += 1
+		self.curParam = 0
+		self.hasCurParam = false
+	}
+
+	pub fun FinalizeParams(var self) {
+		if self.hasCurParam || self.paramCount > 0 {
+			self.FinishCurrentParam()
+		}
+	}
+
+	pub fun ParamOr(self, idx: I64, defVal: I64) -> I64 {
+		if idx < 0 || idx >= self.paramCount {
+			return defVal
+		}
+		let v = self.params[idx]
+		if v == 0 { defVal } else { v }
+	}
+
+	pub fun RawParam(self, idx: I64, defVal: I64) -> I64 {
+		if idx < 0 || idx >= self.paramCount {
+			return defVal
+		}
+		self.params[idx]
+	}
+
+	pub fun ResetOsc(var self) {
+		self.oscBuf.Clear()
+		self.oscTruncated = false
+		self.utf8EscPending = false
+	}
+
+	pub fun PushOscByte(var self, b: U8) {
+		if self.oscBuf.Len() >= MAX_OSC_LEN {
+			self.oscTruncated = true
+			return
+		}
+		self.oscBuf.Push(b)
+	}
+
+	pub fun ResetUtf8(var self) {
+		self.utf8Need = 0
+		self.utf8Acc = 0u32
+		self.utf8Min = 0u32
+	}
+}

@@ -1,0 +1,197 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestStreamingByteByByteMatchesWholeFeed(t: ^testing.Test) {
+	let payload = "\x1B]0;lin-bastion\x07" + "\x1B[1;38;2;34;211;238;48;5;236mHello 中文🚀\x1B[0m\r\n" +
+		"\x1B[2;1HLine2\x1B[6n\tTab\x1B[K"
+	let bytes = payload.Bytes()
+
+	var whole = Terminal.New(40, 10)
+	whole.Feed(bytes)
+
+	var stream = Terminal.New(40, 10)
+	var i: I64 = 0
+	for i < bytes.Len() {
+		stream.Feed(bytes[i..i + 1])
+		i += 1
+	}
+
+	t.Equal(stream.ScreenHash64(), whole.ScreenHash64())
+	t.Equal(whole.Title(), "lin-bastion")
+	t.Equal(whole.RowText(0), "Hello 中文🚀")
+	t.Equal(whole.CellAt(0, 6).width, 2u8) // '中'
+	t.Equal(whole.CellAt(0, 7).width, 0u8) // continuation
+	t.Equal(whole.CellAt(0, 0).fg, .Rgb(34u8, 211u8, 238u8))
+	t.Equal(whole.CellAt(0, 0).bg, .Indexed(236u8))
+	t.Equal(whole.CellAt(0, 0).style, STYLE_BOLD)
+
+	// DSR 6n response matches between whole and streaming feeds.
+	let rWhole = whole.DrainResponses()
+	let rStream = stream.DrainResponses()
+	t.Equal(rWhole.Len(), rStream.Len())
+	t.Assert(rWhole.Len() >= 5)
+	i = 0
+	for i < rWhole.Len() {
+		t.Equal(rWhole[i], rStream[i])
+		i += 1
+	}
+}
+
+@Test
+fun TestSgrStylesCjkWrappingAndOrphanClear(t: ^testing.Test) {
+	var term = Terminal.New(5, 4)
+	term.FeedString("\x1B[1;3;4;7;9;31;44mA\x1B[22;23;24;27;29;39;49mB")
+	let a = term.CellAt(0, 0)
+	t.Equal(a.cp, 'A' as U32)
+	t.Equal(a.fg, .Indexed(1u8))
+	t.Equal(a.bg, .Indexed(4u8))
+	t.Assert((a.style & STYLE_BOLD) != 0u8)
+	t.Assert((a.style & STYLE_ITALIC) != 0u8)
+	t.Assert((a.style & STYLE_UNDERLINE) != 0u8)
+	t.Assert((a.style & STYLE_INVERSE) != 0u8)
+	t.Assert((a.style & STYLE_STRIKE) != 0u8)
+
+	let b = term.CellAt(0, 1)
+	t.Equal(b.cp, 'B' as U32)
+	t.Equal(b.fg, .Default)
+	t.Equal(b.bg, .Default)
+	t.Equal(b.style, 0u8)
+
+	// Wide CJK glyph at col 4 (width 5) wraps cleanly onto row 1 col 0.
+	term.FeedString("xy中")
+	t.Equal(term.CellAt(0, 4).cp, 32u32)
+	t.Equal(term.CellAt(1, 0).cp, '中' as U32)
+	t.Equal(term.CellAt(1, 0).width, 2u8)
+	t.Equal(term.CellAt(1, 1).width, 0u8)
+
+	// Overwriting the continuation half clears the lead half to space.
+	term.FeedString("\x1B[2;2H!")
+	t.Equal(term.CellAt(1, 0).cp, 32u32)
+	t.Equal(term.CellAt(1, 0).width, 1u8)
+	t.Equal(term.CellAt(1, 1).cp, '!' as U32)
+}
+
+@Test
+fun TestAltScreenScrollMarginsScrollbackAndResize(t: ^testing.Test) {
+	var term = Terminal.NewWithScrollback(20, 5, 3)
+	term.FeedString("L0\r\nL1\r\nL2\r\nL3\r\nL4\r\nL5\r\nL6\r\nL7\r\nL8")
+	// Scrollback ring holds only the latest 3 evicted lines (L1, L2, L3).
+	t.Equal(term.ScrollbackLen(), 3)
+	t.Equal(term.ScrollbackLine(0), "L1")
+	t.Equal(term.ScrollbackLine(1), "L2")
+	t.Equal(term.ScrollbackLine(2), "L3")
+
+	// Alternate screen saves and restores main screen + cursor.
+	let mainHash = term.ScreenHash64()
+	term.FeedString("\x1B[?1049h\x1B[2J\x1B[1;1HALT-MODE")
+	t.Assert(term.AltScreenActive())
+	t.Equal(term.RowText(0), "ALT-MODE")
+	term.FeedString("\x1B[?1049l")
+	t.Assert(!term.AltScreenActive())
+	t.Equal(term.ScreenHash64(), mainHash)
+
+	// DECSTBM scroll region (rows 2..4 in 1-based) keeps header (row 0) and footer (row 4) fixed.
+	var r = Terminal.New(20, 5)
+	r.FeedString("HEADER\r\nA\r\nB\r\nC\r\nFOOTER")
+	r.FeedString("\x1B[2;4r\x1B[4;1H\nD")
+	t.Equal(r.RowText(0), "HEADER")
+	t.Equal(r.RowText(1), "B")
+	t.Equal(r.RowText(2), "C")
+	t.Equal(r.RowText(3), "D")
+	t.Equal(r.RowText(4), "FOOTER")
+
+	// Dirty tracking and clear.
+	t.Assert(r.IsRowDirty(3))
+	r.ClearDirty()
+	t.Assert(!r.IsRowDirty(3))
+
+	// Resize shrinks and clears dangling wide char at clipped edge.
+	var w = Terminal.New(10, 4)
+	w.FeedString("ab中")
+	w.Resize(3, 2)
+	t.Equal(w.Cols(), 3)
+	t.Equal(w.Rows(), 2)
+	t.Equal(w.CellAt(0, 2).cp, 32u32)
+	t.Equal(w.CellAt(0, 2).width, 1u8)
+
+	// Bracketed paste and cursor visibility modes.
+	w.FeedString("\x1B[?25l\x1B[?2004h")
+	t.Assert(!w.CursorVisible())
+	t.Assert(w.BracketedPaste())
+}
+
+@Test
+fun TestAdversarialEscapeBombsAndMalformedUtf8(t: ^testing.Test) {
+	// Extreme viewport dimensions clamp safely.
+	let tiny = Terminal.New(0, 0)
+	t.Equal(tiny.Cols(), 1)
+	t.Equal(tiny.Rows(), 1)
+	let huge = Terminal.New(10000, 10000)
+	t.Equal(huge.Cols(), MAX_COLS)
+	t.Equal(huge.Rows(), MAX_ROWS)
+
+	var term = Terminal.New(40, 10)
+	// Huge CSI parameter clamped safely (no overflow / hang).
+	term.FeedString("\x1B[999999999A\x1B[999999999CX")
+	t.Equal(term.CursorRow(), 0)
+	t.Equal(term.CursorCol(), 39)
+
+	// CSI with > 16 parameters is safely ignored; 'O'/'K' wrap cleanly onto row 1.
+	term.FeedString("\x1B[1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18mOK")
+	t.Equal(term.CellAt(0, 39).cp, 'X' as U32)
+	t.Equal(term.CellAt(1, 0).cp, 'O' as U32)
+	t.Equal(term.CellAt(1, 1).cp, 'K' as U32)
+
+	// 100KB unclosed OSC truncated safely at MAX_OSC_LEN without OOM.
+	let oscSb = StringBuilder.WithCapacity(100010)
+	oscSb.Append("\x1B]2;safe")
+	var k: I64 = 0
+	for k < 100000 {
+		oscSb.AppendByte('a' as U8)
+		k += 1
+	}
+	oscSb.AppendByte(0x07u8)
+	term.FeedString(oscSb.Build())
+	t.Assert(term.Title().Len() <= MAX_OSC_LEN)
+
+	// Control characters stripped from OSC title.
+	term.FeedString("\x1B]2;hi\x01\x02\x7Fok\x07")
+	t.Equal(term.Title(), "hiok")
+
+	// Malformed UTF-8 bytes replaced with U+FFFD.
+	var u = Terminal.New(20, 4)
+	let badUtf8: List[U8] = [0xFFu8, 0xC0u8, 0xAFu8, 0xE4u8, 0xB8u8, 'Z' as U8]
+	u.Feed(badUtf8.AsSlice())
+	t.Equal(u.CellAt(0, 0).cp, 0xFFFDu32)
+	// Confirm recovery prints trailing ASCII 'Z'.
+	var foundZ = false
+	var col: I64 = 0
+	for col < 20 {
+		if u.CellAt(0, col).cp == 'Z' as U32 {
+			foundZ = true
+		}
+		col += 1
+	}
+	t.Assert(foundZ)
+}
+
+@Test
+fun TestEditCommandsAndMargins(t: ^testing.Test) {
+	var term = Terminal.New(20, 5)
+	term.FeedString("abcdef\x1B[1;3H\x1B[2@XY")
+	t.Equal(term.RowText(0), "abXYcdef")
+	term.FeedString("\x1B[1;3H\x1B[2P")
+	t.Equal(term.RowText(0), "abcdef")
+	term.FeedString("\x1B[1;2H\x1B[3X")
+	t.Equal(term.RowText(0), "a   ef")
+	term.FeedString("\x1B[1;3H\x1B[2K")
+	t.Equal(term.RowText(0), "")
+
+	// ED 3 clears scrollback.
+	term.FeedString("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7")
+	t.Assert(term.ScrollbackLen() > 0)
+	term.FeedString("\x1B[3J")
+	t.Equal(term.ScrollbackLen(), 0)
+}
