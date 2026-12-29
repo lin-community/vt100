@@ -8,10 +8,10 @@
 
 ```toml
 [dependencies]
-"lin-community/vt100" = "0.1.0"
+"lin-community/vt100" = "0.1.2"
 ```
 
-需要 Lin `>=0.22.0`。
+需要 Lin `>=0.22.0-rc.1`。
 
 ## 核心能力
 
@@ -29,14 +29,14 @@
 
 ## 基准测试
 
-实测环境：`aarch64-macos`、`lin 0.22.0-dev`、`lin bench --samples 5 --compare p3_base .`（优化：Ground 可打印 ASCII 批扫快路径、环形回滚槽复用、外提 `cells`/`dirty` 引用）：
+实测环境：`aarch64-macos`、`Lin 0.22.0-rc.1`、`lin bench . --opt speed --samples 5 --time 200ms`（100% 纯安全 Lin、**`0 unsafe`**，全部 4 项 **`0 B / 0 allocs/op`**；优化：`O(rows)` 逻辑行序 `rowOrder` 滚动旋转、回滚环 `AppendSlice` 批量拷贝、3 字节 UTF-8/CJK 与 CSI SGR 批处理快路径、Ground 内联 CR/LF 处理）：
 
-| 基准项 | 优化前 (`p3_base`) | 优化后 | 提升 | 吞吐率 | B/op | allocs/op |
+| 基准项 | 基线 (`0.1.1`) | 优化后 (`0.1.2`) | 加速比 | 吞吐率 | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchFeedAsciiLog64KB` | `15.4 ms` | `4.8 ms` | **`-68.9%`** | **`13.0 MB/s`** | `589.7 KB`（原 `3.3 MB`） | `289`（原 `1644`） |
-| `BenchFeedAnsiColored32KB` | `7.0 ms` | `3.6 ms` | **`-48.9%`** | **`8.7 MB/s`** | `259.1 KB`（原 `1.7 MB`） | `127`（原 `870`） |
-| `BenchFeedUtf8Cjk16KB` | `3.9 ms` | `2.2 ms` | **`-43.6%`** | **`7.0 MB/s`** | `117.6 KB`（原 `971.3 KB`） | `57`（原 `478`） |
-| `BenchScrollback10kLines` | `67.9 ms` | `24.1 ms` | **`-64.5%`** | **`5.1 MB/s`** | **`0 B`（原 `19.9 MB`）** | **`0`（原 `19913`）** |
+| `BenchFeedAsciiLog64KB` | `4.8 ms` (`13.0 MB/s`) | **`785.1 us`** | **`6.11×`** | **`79.7 MB/s`** | **`0 B`** | **`0`** |
+| `BenchScrollback10kLines` | `25.4 ms` (`4.9 MB/s`) | **`5.0 ms`** | **`5.08×`** | **`24.6 MB/s`** | **`0 B`** | **`0`** |
+| `BenchFeedUtf8Cjk16KB` | `2.3 ms` (`6.8 MB/s`, `148.9 KB / 73a`) | **`495.6 us`** | **`4.64×`** | **`31.6 MB/s`** | **`0 B`** | **`0`** |
+| `BenchFeedAnsiColored32KB` | `3.8 ms` (`8.3 MB/s`, `356.3 KB / 175a`) | **`1.4 ms`** | **`2.71×`** | **`23.0 MB/s`** | **`0 B`** | **`0`** |
 
 ## 许可证
 

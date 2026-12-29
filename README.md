@@ -8,10 +8,10 @@ Pure-Lin zero-dependency **VT100 / xterm-256color / 24-bit TrueColor** terminal 
 
 ```toml
 [dependencies]
-"lin-community/vt100" = "0.1.0"
+"lin-community/vt100" = "0.1.2"
 ```
 
-Requires Lin `>=0.22.0`.
+Requires Lin `>=0.22.0-rc.1`.
 
 ## Features
 
@@ -31,14 +31,14 @@ Requires Lin `>=0.22.0`.
 
 ## Benchmarks
 
-Measured with `lin bench --samples 5 --compare p3_base .` on `aarch64-macos` (`lin 0.22.0-dev`; optimizations: Ground-state batch ASCII run fast path, scrollback ring slot reuse, hoisted `cells`/`dirty` references):
+Measured with `lin bench . --opt speed --samples 5 --time 200ms` on `aarch64-macos` (`Lin 0.22.0-rc.1`, 100% pure safe Lin, **`0 unsafe`**, **all 4 benchmarks `0 B / 0 allocs/op`**; optimizations: `O(rows)` logical `rowOrder` rotation on scroll, bulk `AppendSlice` scrollback ring copy, outlined 3-byte UTF-8/CJK & CSI SGR fast paths, inline CR/LF Ground handling):
 
-| Benchmark | Baseline (`p3_base`) | Optimized | Speedup | Throughput | B/op | allocs/op |
+| Benchmark | Baseline (`0.1.1`) | Optimized (`0.1.2`) | Speedup | Throughput | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchFeedAsciiLog64KB` | `15.4 ms` | `4.8 ms` | **`-68.9%`** | **`13.0 MB/s`** | `589.7 KB` (was `3.3 MB`) | `289` (was `1644`) |
-| `BenchFeedAnsiColored32KB` | `7.0 ms` | `3.6 ms` | **`-48.9%`** | **`8.7 MB/s`** | `259.1 KB` (was `1.7 MB`) | `127` (was `870`) |
-| `BenchFeedUtf8Cjk16KB` | `3.9 ms` | `2.2 ms` | **`-43.6%`** | **`7.0 MB/s`** | `117.6 KB` (was `971.3 KB`) | `57` (was `478`) |
-| `BenchScrollback10kLines` | `67.9 ms` | `24.1 ms` | **`-64.5%`** | **`5.1 MB/s`** | **`0 B` (was `19.9 MB`)** | **`0` (was `19913`)** |
+| `BenchFeedAsciiLog64KB` | `4.8 ms` (`13.0 MB/s`) | **`785.1 us`** | **`6.11×`** | **`79.7 MB/s`** | **`0 B`** | **`0`** |
+| `BenchScrollback10kLines` | `25.4 ms` (`4.9 MB/s`) | **`5.0 ms`** | **`5.08×`** | **`24.6 MB/s`** | **`0 B`** | **`0`** |
+| `BenchFeedUtf8Cjk16KB` | `2.3 ms` (`6.8 MB/s`, `148.9 KB / 73a`) | **`495.6 us`** | **`4.64×`** | **`31.6 MB/s`** | **`0 B`** | **`0`** |
+| `BenchFeedAnsiColored32KB` | `3.8 ms` (`8.3 MB/s`, `356.3 KB / 175a`) | **`1.4 ms`** | **`2.71×`** | **`23.0 MB/s`** | **`0 B`** | **`0`** |
 
 ## License
 

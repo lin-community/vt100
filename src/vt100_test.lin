@@ -472,3 +472,33 @@ fun TestConcurrentIndependentTerminalsRace(t: ^testing.Test) {
 		t.Assert(h.Join(), "concurrent terminal worker hash mismatch")
 	}
 }
+
+@Test
+fun TestRowOrderScrollMarginsAndFastPathStreamingParity(t: ^testing.Test) {
+	// Exercise multi-row ScrollUp/ScrollDown with DECSTBM, inline CJK batching with orphan cleanup,
+	// fast SGR reset (`ESC[m`, `ESC[0m`), and 24-bit TrueColor — verifying exact byte-by-byte parity.
+	let payload = "\x1B[1;38;2;34;211;238m中文测试节点状态🚀\x1B[0m\r\n" +
+		"\x1B[32mLINE-2\x1B[m \x1B[38;5;214m汉字覆盖\x1B[0m\r\n" +
+		"LINE-3\r\nLINE-4\r\nLINE-5\r\nLINE-6\r\n" + "\x1B[2;5r\x1B[2;1H\x1B[2S\x1B[1T\x1B[r" +
+		"\x1B[1;2H覆盖测试A\r\n\x1B[1;3H甲乙丙\r\n"
+
+	var whole = Terminal.NewWithScrollback(20, 6, 8)
+	whole.FeedString(payload)
+
+	var streamed = Terminal.NewWithScrollback(20, 6, 8)
+	let bs = payload.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		streamed.Feed(bs[i..i + 1])
+		i += 1
+	}
+
+	t.Equal(whole.ScreenHash64(), streamed.ScreenHash64())
+	t.Equal(whole.PlainText(), streamed.PlainText())
+	t.Equal(whole.ScrollbackLen(), streamed.ScrollbackLen())
+	var s: I64 = 0
+	for s < whole.ScrollbackLen() {
+		t.Equal(whole.ScrollbackLine(s), streamed.ScrollbackLine(s))
+		s += 1
+	}
+}
