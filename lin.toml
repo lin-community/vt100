@@ -1,7 +1,7 @@
 [package]
 name = "vt100"
 version = "0.1.0"
-lin = ">=0.22.0-rc.1"
+lin = ">=0.21.3"
 entry = "src"
 description = "Pure-Lin zero-dependency VT100/xterm-256color/24-bit TrueColor terminal emulator with streaming UTF-8, CJK wide cells, alternate screen, DECSTBM, and bounded scrollback."
 description_zh = "纯 Lin 零依赖 VT100/xterm-256color/24-bit 真彩终端仿真核，支持流式 UTF-8、CJK 宽字符、备用屏、滚动区域与有界回滚环。"
