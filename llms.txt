@@ -1,0 +1,79 @@
+# Lin Programming Language — LLM Reference (lin 0.22.0-rc.1)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `vt100`
+Terminal cell representation, color modes (Default / ANSI-16 / xterm-256 / 24-bit RGB),
+- `pub const STYLE_BOLD: U8`
+- `pub const STYLE_DIM: U8`
+- `pub const STYLE_ITALIC: U8`
+- `pub const STYLE_UNDERLINE: U8`
+- `pub const STYLE_BLINK: U8`
+- `pub const STYLE_INVERSE: U8`
+- `pub const STYLE_HIDDEN: U8`
+- `pub const STYLE_STRIKE: U8`
+- `pub enum TermColor { Default Indexed(U8) Rgb(U8, U8, U8) }` — Terminal foreground/background color.
+- `pub fun TermColor.Eq(self, other: TermColor) -> Bool`
+- `pub struct Cell { pub cp: U32 pub width: U8 pub style: U8 pub fg: TermColor pub bg: TermColor }` — Compact terminal grid cell.
+- `pub fun Cell.Eq(self, other: Cell) -> Bool`
+- `pub fun DefaultBlankCell() -> Cell`
+- `pub fun BlankCellWith(fg: TermColor, bg: TermColor, style: U8) -> Cell`
+- `pub fun CharDisplayWidth(cp: U32) -> U8` — Returns terminal column width (`0`, `1`, or `2`) for Unicode scalar value `cp`.
+- `pub fun AppendUtf8(var sb: StringBuilder, cpIn: U32)` — Encodes `cp` as UTF-8 into `sb` (substituting invalid scalar values with `U+FFFD`).
+- `pub const MAX_CSI_PARAMS: I64` — Hard maximum CSI parameter count (extra parameters trigger `CsiIgnore`).
+- `pub const MAX_CSI_PARAM_VAL: I64` — Hard maximum value for any single CSI numeric parameter.
+- `pub const MAX_CSI_INTERM: I64` — Hard maximum CSI/ESC intermediate byte count.
+- `pub const MAX_OSC_LEN: I64` — Hard maximum OSC string payload bytes (prevents unclosed OSC OOM bombs).
+- `pub enum ParserState { Ground Escape EscapeIntermediate CsiEntry CsiParam CsiIntermediate CsiIgnore OscString DcsPassthrough SosPmApcString }` — Paul Williams VT500 parser states.
+- `pub fun ParserState.Eq(self, other: ParserState) -> Bool`
+- `pub struct VtParser { pub state: ParserState pub params: Array[I64,16] pub paramCount: I64 pub curParam: I64 pub hasCurParam: Bool pub paramsOverflow: Bool pub interm: Array[U8,4] pub intermCount: I64 pub privateMarker: U8 pub oscBuf: List[U8] pub oscTruncated: Bool pub utf8Need: I64 pub utf8Acc: U32 pub utf8Min: U32 pub utf8EscPending: Bool }` — Streaming VT500 + UTF-8 parser state.
+- `pub fun VtParser.New() -> VtParser`
+- `pub fun VtParser.ClearParams(var self)`
+- `pub fun VtParser.PushParamByte(var self, digit: I64)`
+- `pub fun VtParser.FinishCurrentParam(var self)`
+- `pub fun VtParser.FinalizeParams(var self)`
+- `pub fun VtParser.ParamOr(self, idx: I64, defVal: I64) -> I64`
+- `pub fun VtParser.RawParam(self, idx: I64, defVal: I64) -> I64`
+- `pub fun VtParser.ResetOsc(var self)`
+- `pub fun VtParser.PushOscByte(var self, b: U8)`
+- `pub fun VtParser.ResetUtf8(var self)`
+- `pub const MAX_COLS: I64` — Hard viewport column limit.
+- `pub const MAX_ROWS: I64` — Hard viewport row limit.
+- `pub const MAX_SCROLLBACK: I64` — Hard scrollback ring buffer capacity (lines).
+- `pub const MAX_RESPONSE_LEN: I64` — Hard response buffer limit (bytes) for DSR queries (`CSI 6 n`).
+- `pub struct Terminal { /* private fields */ }` — Complete VT100/xterm terminal emulator.
+- `pub fun Terminal.New(cols: I64, rows: I64) -> Terminal` — Creates a new terminal with dimensions clamped to `[1..MAX_COLS] × [1..MAX_ROWS]`
+- `pub fun Terminal.NewWithScrollback(cols: I64, rows: I64, maxScrollback: I64) -> Terminal`
+- `pub fun Terminal.Cols(self) -> I64`
+- `pub fun Terminal.Rows(self) -> I64`
+- `pub fun Terminal.CursorVisible(self) -> Bool`
+- `pub fun Terminal.BracketedPaste(self) -> Bool`
+- `pub fun Terminal.AppCursorKeys(self) -> Bool`
+- `pub fun Terminal.AltScreenActive(self) -> Bool`
+- `pub fun Terminal.Title(self) -> String`
+- `pub fun Terminal.ScrollbackLen(self) -> I64`
+- `pub fun Terminal.CursorRow(self) -> I64`
+- `pub fun Terminal.CursorCol(self) -> I64`
+- `pub fun Terminal.CellAt(self, row: I64, col: I64) -> Cell`
+- `pub fun Terminal.IsRowDirty(self, row: I64) -> Bool`
+- `pub fun Terminal.ClearDirty(var self)`
+- `pub fun Terminal.ScrollbackLine(self, idx: I64) -> String`
+- `pub fun Terminal.DrainResponses(var self) -> List[U8]`
+- `pub fun Terminal.Feed(var self, data: Slice[U8])` — Feeds raw bytes into the streaming VT500 + UTF-8 state machine.
+- `pub fun Terminal.FeedString(var self, s: String)` — Safely feeds a UTF-8 `String` into the terminal.
+- `pub fun Terminal.Resize(var self, newColsIn: I64, newRowsIn: I64)` — Safely resizes both primary and alternate screens, preserving overlapping cells.
+- `pub fun Terminal.RowText(self, row: I64) -> String` — Returns the trimmed UTF-8 text of row `row`.
+- `pub fun Terminal.PlainText(self) -> String` — Returns the full viewport text joined by `\n`.
+- `pub fun Terminal.ScreenHash64(self) -> U64` — Returns a deterministic FNV-1a 64-bit hash of screen dimensions, cursor, modes, title, and cells.
+

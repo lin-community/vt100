@@ -374,6 +374,16 @@ def Terminal {
 		}
 		let s = ClampRange(colStart, 0, self.cols)
 		let e = ClampRange(colEnd, 0, self.cols)
+		if e <= s {
+			return
+		}
+		// Never leave dangling half of a double-width glyph at either boundary of the cleared span.
+		if self.CellAt(row, s).width == 0u8 && s > 0 {
+			self.SetCellRaw(row, s - 1, DefaultBlankCell())
+		}
+		if self.CellAt(row, e - 1).width == 2u8 && e < self.cols {
+			self.SetCellRaw(row, e, DefaultBlankCell())
+		}
 		let base = row * self.cols
 		let cells = if self.useAlt {
 			self.alt.cells
@@ -385,9 +395,7 @@ def Terminal {
 			cells[base + c] = fill
 			c += 1
 		}
-		if e > s {
-			self.MarkRowDirty(row)
-		}
+		self.MarkRowDirty(row)
 	}
 
 	fun ClearOrphanWide(var self, row: I64, col: I64) {
@@ -887,14 +895,22 @@ def Terminal {
 			self.ScrollDownRegion(self.GetScrollTop(), self.GetScrollBottom(), self.parser.ParamOr(0, 1))
 		} else if finalByte == '@' as U8 { // ICH
 			let n = ClampRange(self.parser.ParamOr(0, 1), 1, self.cols - c)
+			self.ClearOrphanWide(r, c)
 			var col = self.cols - 1
 			for col >= c + n {
 				self.SetCellRaw(r, col, self.CellAt(r, col - n))
 				col -= 1
 			}
+			if self.CellAt(r, self.cols - 1).width == 2u8 {
+				self.SetCellRaw(r, self.cols - 1, DefaultBlankCell())
+			}
 			self.ClearRangeCells(r, c, c + n, fill)
 		} else if finalByte == 'P' as U8 { // DCH
 			let n = ClampRange(self.parser.ParamOr(0, 1), 1, self.cols - c)
+			self.ClearOrphanWide(r, c)
+			if c + n < self.cols {
+				self.ClearOrphanWide(r, c + n)
+			}
 			var col = c
 			for col < self.cols - n {
 				self.SetCellRaw(r, col, self.CellAt(r, col + n))
