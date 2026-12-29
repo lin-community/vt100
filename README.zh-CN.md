@@ -1,6 +1,17 @@
 # vt100
 
+[English](README.md) | 简体中文
+
 纯 Lin 零依赖 **VT100 / xterm-256color / 24-bit TrueColor** 终端仿真核（`lin-bastion` WebSSH 核心底座）。100% 纯安全 Lin（零 `unsafe`、零 FFI、零外部依赖），兼容原生（`x86_64` / `aarch64`）、`wasm32-wasi` 与 `js-none`。
+
+## 安装
+
+```toml
+[dependencies]
+"lin-community/vt100" = "0.1.0"
+```
+
+需要 Lin `>=0.22.0`。
 
 ## 核心能力
 

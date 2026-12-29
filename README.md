@@ -1,6 +1,17 @@
 # vt100
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin zero-dependency **VT100 / xterm-256color / 24-bit TrueColor** terminal emulator (foundation for `lin-bastion` WebSSH). 100% pure safe Lin (zero `unsafe`, zero FFI, zero external dependencies), compatible with native (`x86_64` / `aarch64`), `wasm32-wasi`, and `js-none`.
+
+## Installation
+
+```toml
+[dependencies]
+"lin-community/vt100" = "0.1.0"
+```
+
+Requires Lin `>=0.22.0`.
 
 ## Features
 
