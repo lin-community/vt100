@@ -502,3 +502,39 @@ fun TestRowOrderScrollMarginsAndFastPathStreamingParity(t: ^testing.Test) {
 		s += 1
 	}
 }
+
+@Test
+fun TestBceRowUsedDefaultAttrFastPathAndEmojiStreamingParity(t: ^testing.Test) {
+	// Exercise BCE (colored erase), overwriting non-default cells with default-attr ASCII,
+	// 4-byte UTF-8 emoji runs, single/double-digit SGR fast paths, and scrollback wraparound.
+	let payload = "\x1B[44m\x1B[2J\x1B[1;1H\x1B[0mplain-over-bce\r\n" +
+		"\x1B[32mgreen\x1B[m \x1B[1mbold\x1B[0m 🚀🎉中文123\r\n" +
+		"\x1B[1;38;2;10;20;30mRGB\x1B[38;5;200m256\x1B[0m tail\r\n" +
+		"row4\r\nrow5\r\nrow6\r\nrow7\r\n" + "\x1B[1;2Hoverwrite-wide 🚀A\r\n"
+
+	var whole = Terminal.NewWithScrollback(24, 5, 6)
+	whole.FeedString(payload)
+
+	var streamed = Terminal.NewWithScrollback(24, 5, 6)
+	let bs = payload.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		streamed.Feed(bs[i..i + 1])
+		i += 1
+	}
+
+	t.Equal(whole.ScreenHash64(), streamed.ScreenHash64())
+	t.Equal(whole.PlainText(), streamed.PlainText())
+	t.Equal(whole.ScrollbackLen(), streamed.ScrollbackLen())
+	var s: I64 = 0
+	for s < whole.ScrollbackLen() {
+		t.Equal(whole.ScrollbackLine(s), streamed.ScrollbackLine(s))
+		s += 1
+	}
+	// Verify BCE cells beyond written text retained blue background, while overwritten cells got default bg.
+	var bceCheck = Terminal.New(10, 2)
+	bceCheck.FeedString("\x1B[44m\x1B[2J\x1B[1;1H\x1B[0mAB")
+	t.Equal(bceCheck.CellAt(0, 0).bg, .Default)
+	t.Equal(bceCheck.CellAt(0, 1).bg, .Default)
+	t.Equal(bceCheck.CellAt(0, 2).bg, .Indexed(4u8))
+}

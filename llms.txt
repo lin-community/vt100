@@ -1,4 +1,4 @@
-# Lin Programming Language — LLM Reference (lin 0.22.0-rc.1)
+# Lin Programming Language — LLM Reference (lin 0.22.0)
 
 > Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
 
@@ -68,11 +68,11 @@ Terminal cell representation, color modes (Default / ANSI-16 / xterm-256 / 24-bi
 - `pub fun Terminal.CellAt(self, row: I64, col: I64) -> Cell`
 - `pub fun Terminal.IsRowDirty(self, row: I64) -> Bool`
 - `pub fun Terminal.ClearDirty(var self)`
-- `pub fun Terminal.ScrollbackLine(self, idx: I64) -> String`
 - `pub fun Terminal.DrainResponses(var self) -> List[U8]`
+- `pub fun Terminal.Resize(var self, newColsIn: I64, newRowsIn: I64)` — Safely resizes both primary and alternate screens, preserving overlapping cells.
 - `pub fun Terminal.Feed(var self, data: Slice[U8])` — Feeds raw bytes into the streaming VT500 + UTF-8 state machine.
 - `pub fun Terminal.FeedString(var self, s: String)` — Safely feeds a UTF-8 `String` into the terminal.
-- `pub fun Terminal.Resize(var self, newColsIn: I64, newRowsIn: I64)` — Safely resizes both primary and alternate screens, preserving overlapping cells.
+- `pub fun Terminal.ScrollbackLine(self, idx: I64) -> String`
 - `pub fun Terminal.RowText(self, row: I64) -> String` — Returns the trimmed UTF-8 text of row `row`.
 - `pub fun Terminal.PlainText(self) -> String` — Returns the full viewport text joined by `\n`.
 - `pub fun Terminal.ScreenHash64(self) -> U64` — Returns a deterministic FNV-1a 64-bit hash of screen dimensions, cursor, modes, title, and cells.

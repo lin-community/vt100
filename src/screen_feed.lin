@@ -1,0 +1,271 @@
+//! Streaming VT500 + UTF-8 parser driver.
+
+def Terminal {
+	fun FeedUtf8Byte(var self, b: U8) {
+		if self.parser.utf8Need == 0 {
+			if b < 0x80u8 {
+				self.PrintCodepoint(b as U32)
+			} else if b >= 0xC2u8 && b <= 0xDFu8 {
+				self.parser.utf8Need = 1
+				self.parser.utf8Acc = (b & 0x1Fu8) as U32
+				self.parser.utf8Min = 0x80u32
+			} else if b >= 0xE0u8 && b <= 0xEFu8 {
+				self.parser.utf8Need = 2
+				self.parser.utf8Acc = (b & 0x0Fu8) as U32
+				self.parser.utf8Min = 0x800u32
+			} else if b >= 0xF0u8 && b <= 0xF4u8 {
+				self.parser.utf8Need = 3
+				self.parser.utf8Acc = (b & 0x07u8) as U32
+				self.parser.utf8Min = 0x10000u32
+			} else {
+				self.PrintCodepoint(0xFFFDu32)
+			}
+			return
+		}
+		if (b & 0xC0u8) != 0x80u8 {
+			// Invalid continuation byte: emit replacement and reprocess `b`.
+			self.parser.ResetUtf8()
+			self.PrintCodepoint(0xFFFDu32)
+			self.FeedUtf8Byte(b)
+			return
+		}
+		self.parser.utf8Acc = (self.parser.utf8Acc << 6u32) | ((b & 0x3Fu8) as U32)
+		self.parser.utf8Need -= 1
+		if self.parser.utf8Need == 0 {
+			let cp = self.parser.utf8Acc
+			let minCp = self.parser.utf8Min
+			self.parser.ResetUtf8()
+			if cp < minCp || cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32) {
+				self.PrintCodepoint(0xFFFDu32)
+			} else {
+				self.PrintCodepoint(cp)
+			}
+		}
+	}
+
+	fun FeedOscByte(var self, b: U8) -> Bool {
+		if self.parser.utf8EscPending {
+			self.parser.utf8EscPending = false
+			if b == '\\' as U8 {
+				self.DispatchOsc()
+				self.parser.ResetOsc()
+				self.parser.state = .Ground
+				return true
+			}
+			self.DispatchOsc()
+			self.parser.ResetOsc()
+			self.parser.state = .Escape
+			// Caller falls through to handle `b` in Escape state.
+			return false
+		}
+		if b == 0x07u8 || b == 0x9Cu8 { // BEL or 8-bit ST terminates OSC
+			self.DispatchOsc()
+			self.parser.ResetOsc()
+			self.parser.state = .Ground
+			return true
+		}
+		if b == 0x1Bu8 { // ESC may start ST (ESC \)
+			self.parser.utf8EscPending = true
+			return true
+		}
+		if b == 0x18u8 || b == 0x1Au8 {
+			self.parser.ResetOsc()
+			self.parser.state = .Ground
+			return true
+		}
+		self.parser.PushOscByte(b)
+		true
+	}
+
+	fun StepEscape(var self, b: U8) {
+		if b < 0x20u8 {
+			self.ExecuteC0(b)
+		} else if b == '[' as U8 {
+			self.parser.ClearParams()
+			self.parser.state = .CsiEntry
+		} else if b == ']' as U8 {
+			self.parser.ResetOsc()
+			self.parser.state = .OscString
+		} else if b == 'P' as U8 {
+			self.parser.state = .DcsPassthrough
+		} else if b == 'X' as U8 || b == '^' as U8 || b == '_' as U8 {
+			self.parser.state = .SosPmApcString
+		} else if b >= 0x20u8 && b <= 0x2Fu8 {
+			if self.parser.intermCount < MAX_CSI_INTERM {
+				self.parser.interm[self.parser.intermCount] = b
+				self.parser.intermCount += 1
+			}
+			self.parser.state = .EscapeIntermediate
+		} else if b == '7' as U8 {
+			self.SaveCursor()
+			self.parser.state = .Ground
+		} else if b == '8' as U8 {
+			self.RestoreCursor()
+			self.parser.state = .Ground
+		} else if b == 'D' as U8 {
+			self.LineFeed()
+			self.parser.state = .Ground
+		} else if b == 'E' as U8 {
+			self.SetCursor(self.CursorRow(), 0, false)
+			self.LineFeed()
+			self.parser.state = .Ground
+		} else if b == 'M' as U8 {
+			self.ReverseIndex()
+			self.parser.state = .Ground
+		} else if b == 'c' as U8 {
+			self.Reset()
+		} else if b >= 0x30u8 && b <= 0x7Eu8 {
+			self.parser.state = .Ground
+		}
+	}
+
+	fun StepCsiEntry(var self, b: U8) {
+		if b < 0x20u8 {
+			self.ExecuteC0(b)
+		} else if b >= '0' as U8 && b <= '9' as U8 {
+			self.parser.PushParamByte(b as I64 - '0' as I64)
+			self.parser.state = .CsiParam
+		} else if b == ';' as U8 || b == ':' as U8 {
+			self.parser.FinishCurrentParam()
+			self.parser.state = .CsiParam
+		} else if b >= 0x3Cu8 && b <= 0x3Fu8 {
+			self.parser.privateMarker = b
+			self.parser.state = .CsiParam
+		} else if b >= 0x20u8 && b <= 0x2Fu8 {
+			if self.parser.intermCount < MAX_CSI_INTERM {
+				self.parser.interm[self.parser.intermCount] = b
+				self.parser.intermCount += 1
+			}
+			self.parser.state = .CsiIntermediate
+		} else if b >= 0x40u8 && b <= 0x7Eu8 {
+			self.DispatchCsi(b)
+			self.parser.state = .Ground
+		}
+	}
+
+	fun StepCsiParam(var self, b: U8) {
+		if b < 0x20u8 {
+			self.ExecuteC0(b)
+		} else if b >= '0' as U8 && b <= '9' as U8 {
+			self.parser.PushParamByte(b as I64 - '0' as I64)
+		} else if b == ';' as U8 || b == ':' as U8 {
+			self.parser.FinishCurrentParam()
+		} else if b >= 0x3Cu8 && b <= 0x3Fu8 {
+			self.parser.state = .CsiIgnore
+		} else if b >= 0x20u8 && b <= 0x2Fu8 {
+			if self.parser.intermCount < MAX_CSI_INTERM {
+				self.parser.interm[self.parser.intermCount] = b
+				self.parser.intermCount += 1
+			}
+			self.parser.state = .CsiIntermediate
+		} else if b >= 0x40u8 && b <= 0x7Eu8 {
+			self.DispatchCsi(b)
+			self.parser.state = .Ground
+		}
+	}
+
+	fun StepState(var self, b: U8) {
+		match self.parser.state {
+			.Ground => {
+				if b < 0x20u8 {
+					if self.parser.utf8Need > 0 {
+						self.parser.ResetUtf8()
+						self.PrintCodepoint(0xFFFDu32)
+					}
+					self.ExecuteC0(b)
+				} else if b != 0x7Fu8 {
+					self.FeedUtf8Byte(b)
+				}
+			}
+			.Escape => self.StepEscape(b)
+			.EscapeIntermediate => {
+				if b < 0x20u8 {
+					self.ExecuteC0(b)
+				} else if b >= 0x20u8 && b <= 0x2Fu8 {
+					if self.parser.intermCount < MAX_CSI_INTERM {
+						self.parser.interm[self.parser.intermCount] = b
+						self.parser.intermCount += 1
+					}
+				} else if b >= 0x30u8 && b <= 0x7Eu8 {
+					self.parser.state = .Ground
+				}
+			}
+			.CsiEntry => self.StepCsiEntry(b)
+			.CsiParam => self.StepCsiParam(b)
+			.CsiIntermediate => {
+				if b < 0x20u8 {
+					self.ExecuteC0(b)
+				} else if b >= 0x30u8 && b <= 0x3Fu8 {
+					self.parser.state = .CsiIgnore
+				} else if b >= 0x20u8 && b <= 0x2Fu8 {
+					if self.parser.intermCount < MAX_CSI_INTERM {
+						self.parser.interm[self.parser.intermCount] = b
+						self.parser.intermCount += 1
+					}
+				} else if b >= 0x40u8 && b <= 0x7Eu8 {
+					self.DispatchCsi(b)
+					self.parser.state = .Ground
+				}
+			}
+			.CsiIgnore => {
+				if b < 0x20u8 {
+					self.ExecuteC0(b)
+				} else if b >= 0x40u8 && b <= 0x7Eu8 {
+					self.parser.state = .Ground
+				}
+			}
+			.DcsPassthrough | .SosPmApcString => {
+				if b == 0x9Cu8 {
+					self.parser.state = .Ground
+				}
+			}
+			.OscString => {}
+		}
+	}
+
+	/// Feeds raw bytes into the streaming VT500 + UTF-8 state machine.
+	/// Produces identical results regardless of chunking (even 1 byte at a time).
+	pub fun Feed(var self, data: Slice[U8]) {
+		let n = data.Len()
+		var i: I64 = 0
+		for i < n {
+			if self.parser.state == .Ground && self.parser.utf8Need == 0 && !self.GetPendingWrap() {
+				let nextI = self.FeedGroundFast(data, i)
+				if nextI > i {
+					i = nextI
+					continue
+				}
+			}
+			let b = data[i]
+			if self.parser.state == .OscString {
+				if self.FeedOscByte(b) {
+					i += 1
+					continue
+				}
+			}
+			if b == 0x1Bu8 { // ESC
+				if self.parser.utf8Need > 0 {
+					self.parser.ResetUtf8()
+					self.PrintCodepoint(0xFFFDu32)
+				}
+				self.parser.ClearParams()
+				self.parser.state = .Escape
+				i += 1
+				continue
+			}
+			if b == 0x18u8 || b == 0x1Au8 { // CAN / SUB
+				self.parser.ResetUtf8()
+				self.parser.state = .Ground
+				i += 1
+				continue
+			}
+			self.StepState(b)
+			i += 1
+		}
+	}
+
+	/// Safely feeds a UTF-8 `String` into the terminal.
+	pub fun FeedString(var self, s: String) {
+		self.Feed(s.Bytes())
+	}
+}

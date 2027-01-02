@@ -8,10 +8,10 @@ Pure-Lin zero-dependency **VT100 / xterm-256color / 24-bit TrueColor** terminal 
 
 ```toml
 [dependencies]
-"lin-community/vt100" = "0.1.2"
+"lin-community/vt100" = "0.1.4"
 ```
 
-Requires Lin `>=0.22.0-rc.1`.
+Requires Lin `>=0.22.0`.
 
 ## Features
 
@@ -23,7 +23,8 @@ Requires Lin `>=0.22.0-rc.1`.
   - `TermColor`: `Default`, `Indexed(U8)` (ANSI-16 / xterm-256), `Rgb(U8, U8, U8)` (24-bit TrueColor).
   - Style bitmask: Bold, Dim, Italic, Underline, Blink, Inverse, Hidden, Strikethrough.
   - East-Asian CJK wide & Emoji width-2 handling with continuation placeholder cells (`width == 0`), right-edge wrap, and orphan partner clearing.
-- **Screen, Alternate Buffer & Scrollback Ring (`src/screen.lin`)**:
+- **Screen, Alternate Buffer & Scrollback Ring (`src/screen*.lin`)**:
+  - Clean modular split across `screen.lin` (core state & API), `screen_buffer.lin` (grid mutation, `O(rows)` scroll rotation & scrollback ring), `screen_sgr.lin` (SGR & DEC private modes), `screen_csi.lin` (CSI/OSC/C0 dispatch), `screen_feed.lin` (streaming VT500/UTF-8 driver), `screen_fast.lin` (unified Ground fast path), and `screen_render.lin` (`RowText`/`PlainText`/`ScreenHash64`).
   - Bounded viewport (`MAX_COLS = 512`, `MAX_ROWS = 256`) and reusable circular scrollback buffer (`MAX_SCROLLBACK = 10000`, zero per-line heap allocation once full).
   - Alternate screen (`?1049h`/`l`, `?47h`/`l`, `?1047h`/`l`), cursor save/restore (`ESC 7`/`8`, `CSI s`/`u`), `DECSTBM` scroll margins (`CSI r`), auto-wrap (`?7`), cursor visibility (`?25`), bracketed paste (`?2004`).
   - Full CSI suite (`CUU`/`CUD`/`CUF`/`CUB`/`CNL`/`CPL`/`CHA`/`VPA`/`CUP`/`HVP`/`ED`/`EL`/`IL`/`DL`/`ICH`/`DCH`/`ECH`/`SU`/`SD`/`SGR`/`DSR 6n`).
@@ -31,14 +32,14 @@ Requires Lin `>=0.22.0-rc.1`.
 
 ## Benchmarks
 
-Measured with `lin bench . --opt speed --samples 5 --time 200ms` on `aarch64-macos` (`Lin 0.22.0-rc.1`, 100% pure safe Lin, **`0 unsafe`**, **all 4 benchmarks `0 B / 0 allocs/op`**; optimizations: `O(rows)` logical `rowOrder` rotation on scroll, bulk `AppendSlice` scrollback ring copy, outlined 3-byte UTF-8/CJK & CSI SGR fast paths, inline CR/LF Ground handling):
+Measured with `lin bench --opt speed --time 100ms --samples 3 --compare pre_opt .` on `aarch64-macos` (`Lin 0.22.0`, 100% pure safe Lin, **`0 unsafe`**, **all 4 benchmarks `0 B / 0 allocs/op`**; `0.1.4` optimizations: per-row `rowUsed`/`rowHasWide` tracking for trimmed scrollback copies & sparse row clears, unified Ground fast loop with inline CR/LF/SGR/3-4-byte UTF-8 & default-attr direct codepoint writes, `match` SGR jump table, and ASCII/CJK-first `CharDisplayWidth`):
 
-| Benchmark | Baseline (`0.1.1`) | Optimized (`0.1.2`) | Speedup | Throughput | B/op | allocs/op |
+| Benchmark | Baseline (`0.1.3`) | Optimized (`0.1.4`) | Delta | Throughput | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchFeedAsciiLog64KB` | `4.8 ms` (`13.0 MB/s`) | **`785.1 us`** | **`6.11×`** | **`79.7 MB/s`** | **`0 B`** | **`0`** |
-| `BenchScrollback10kLines` | `25.4 ms` (`4.9 MB/s`) | **`5.0 ms`** | **`5.08×`** | **`24.6 MB/s`** | **`0 B`** | **`0`** |
-| `BenchFeedUtf8Cjk16KB` | `2.3 ms` (`6.8 MB/s`, `148.9 KB / 73a`) | **`495.6 us`** | **`4.64×`** | **`31.6 MB/s`** | **`0 B`** | **`0`** |
-| `BenchFeedAnsiColored32KB` | `3.8 ms` (`8.3 MB/s`, `356.3 KB / 175a`) | **`1.4 ms`** | **`2.71×`** | **`23.0 MB/s`** | **`0 B`** | **`0`** |
+| `BenchFeedAsciiLog64KB` | `963.0 us` (`65.0 MB/s`) | **`630.0 us`** | **`-34.6%`** | **`99.3 MB/s`** | **`0 B`** | **`0`** |
+| `BenchFeedAnsiColored32KB` | `1.7 ms` (`18.1 MB/s`) | **`504.8 us`** | **`-70.7%`** | **`61.9 MB/s`** | **`0 B`** | **`0`** |
+| `BenchFeedUtf8Cjk16KB` | `601.5 us` (`26.0 MB/s`) | **`288.0 us`** | **`-52.1%`** | **`54.4 MB/s`** | **`0 B`** | **`0`** |
+| `BenchScrollback10kLines` | `6.0 ms` (`20.7 MB/s`) | **`4.6 ms`** | **`-23.5%`** | **`27.1 MB/s`** | **`0 B`** | **`0`** |
 
 ## License
 

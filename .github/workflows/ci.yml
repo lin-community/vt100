@@ -51,7 +51,7 @@ jobs:
         run: lin fmt --check .
 
       - name: Type check
-        run: lin check --deny-warnings .
+        run: lin check --deny-warnings --include-tests .
 
       - name: Cross-target check (wasm32-wasi)
         if: runner.os == 'Linux'
@@ -69,6 +69,9 @@ jobs:
 
       - name: Run tests
         run: lin test --no-cache .
+
+      - name: Run optimized tests
+        run: lin test --no-cache --opt speed -v .
 
       - name: Race tests
         if: runner.os == 'Linux'

@@ -73,8 +73,20 @@ pub fun BlankCellWith(fg: TermColor, bg: TermColor, style: U8) -> Cell {
 	}
 }
 
+fun IsDefaultBlank(c: Cell) -> Bool {
+	c.cp == 32u32 && c.width == 1u8 && c.style == 0u8 && c.fg == .Default && c.bg == .Default
+}
+
 /// Returns terminal column width (`0`, `1`, or `2`) for Unicode scalar value `cp`.
 pub fun CharDisplayWidth(cp: U32) -> U8 {
+	// Fast path for printable ASCII.
+	if cp >= 0x20u32 && cp < 0x7Fu32 {
+		return 1u8
+	}
+	// Fast path for CJK Unified Ideographs, Hiragana, Katakana, Yi (no combining marks in range).
+	if cp >= 0x3040u32 && cp <= 0xA4CFu32 {
+		return 2u8
+	}
 	// C0/C1 controls and zero-width combining marks.
 	if cp < 0x20u32 || (cp >= 0x7Fu32 && cp < 0xA0u32) {
 		return 0u8
@@ -85,17 +97,13 @@ pub fun CharDisplayWidth(cp: U32) -> U8 {
 			cp == 0x200Bu32 || cp == 0x200Cu32 || cp == 0x200Du32 || cp == 0xFEFFu32 {
 		return 0u8
 	}
-	// Fast path for printable ASCII.
-	if cp < 0x7Fu32 {
-		return 1u8
-	}
-	// East-Asian Wide / Fullwidth / common Emoji blocks.
+	// Remaining East-Asian Wide / Fullwidth / common Emoji blocks.
 	if (cp >= 0x1100u32 && cp <= 0x115Fu32) || (cp >= 0x2E80u32 && cp <= 0x303Eu32) ||
-			(cp >= 0x3040u32 && cp <= 0xA4CFu32) || (cp >= 0xAC00u32 && cp <= 0xD7A3u32) ||
-			(cp >= 0xF900u32 && cp <= 0xFAFFu32) || (cp >= 0xFE10u32 && cp <= 0xFE19u32) ||
-			(cp >= 0xFE30u32 && cp <= 0xFE6Fu32) || (cp >= 0xFF00u32 && cp <= 0xFF60u32) ||
-			(cp >= 0xFFE0u32 && cp <= 0xFFE6u32) || (cp >= 0x1F300u32 && cp <= 0x1FAFFu32) ||
-			(cp >= 0x20000u32 && cp <= 0x2FFFDu32) || (cp >= 0x30000u32 && cp <= 0x3FFFDu32) {
+			(cp >= 0xAC00u32 && cp <= 0xD7A3u32) || (cp >= 0xF900u32 && cp <= 0xFAFFu32) ||
+			(cp >= 0xFE10u32 && cp <= 0xFE19u32) || (cp >= 0xFE30u32 && cp <= 0xFE6Fu32) ||
+			(cp >= 0xFF00u32 && cp <= 0xFF60u32) || (cp >= 0xFFE0u32 && cp <= 0xFFE6u32) ||
+			(cp >= 0x1F300u32 && cp <= 0x1FAFFu32) || (cp >= 0x20000u32 && cp <= 0x2FFFDu32) ||
+			(cp >= 0x30000u32 && cp <= 0x3FFFDu32) {
 		return 2u8
 	}
 	1u8

@@ -1,0 +1,232 @@
+//! CSI sequence dispatch, OSC title dispatch, and C0 control execution.
+
+def Terminal {
+	fun HandleCsiEraseDisplay(var self, mode: I64, r: I64, c: I64, fill: Cell) {
+		if mode == 0 {
+			self.ClearRangeCells(r, c, self.cols, fill)
+			var rr = r + 1
+			for rr < self.rows {
+				self.ClearFullRowFast(rr, fill)
+				rr += 1
+			}
+		} else if mode == 1 {
+			var rr: I64 = 0
+			for rr < r {
+				self.ClearFullRowFast(rr, fill)
+				rr += 1
+			}
+			self.ClearRangeCells(r, 0, c + 1, fill)
+		} else if mode == 2 || mode == 3 {
+			var rr: I64 = 0
+			for rr < self.rows {
+				self.ClearFullRowFast(rr, fill)
+				rr += 1
+			}
+			if mode == 3 && !self.useAlt {
+				self.scrollback.Clear()
+				self.sbHead = 0
+				self.sbLen = 0
+			}
+		}
+	}
+
+	fun HandleCsiEraseLine(var self, mode: I64, r: I64, c: I64, fill: Cell) {
+		if mode == 0 {
+			self.ClearRangeCells(r, c, self.cols, fill)
+		} else if mode == 1 {
+			self.ClearRangeCells(r, 0, c + 1, fill)
+		} else if mode == 2 {
+			self.ClearFullRowFast(r, fill)
+		}
+	}
+
+	fun HandleCsiInsertChars(var self, r: I64, c: I64, n: I64, fill: Cell) {
+		self.ClearOrphanWide(r, c)
+		var col = self.cols - 1
+		for col >= c + n {
+			self.SetCellRaw(r, col, self.CellAt(r, col - n))
+			col -= 1
+		}
+		if self.CellAt(r, self.cols - 1).width == 2u8 {
+			self.SetCellRaw(r, self.cols - 1, DefaultBlankCell())
+		}
+		self.ClearRangeCells(r, c, c + n, fill)
+	}
+
+	fun HandleCsiDeleteChars(var self, r: I64, c: I64, n: I64, fill: Cell) {
+		self.ClearOrphanWide(r, c)
+		if c + n < self.cols {
+			self.ClearOrphanWide(r, c + n)
+		}
+		var col = c
+		for col < self.cols - n {
+			self.SetCellRaw(r, col, self.CellAt(r, col + n))
+			col += 1
+		}
+		self.ClearRangeCells(r, self.cols - n, self.cols, fill)
+	}
+
+	fun HandleCsiDecstbm(var self) {
+		let top = ClampRange(self.parser.ParamOr(0, 1) - 1, 0, self.rows - 1)
+		let bot = ClampRange(self.parser.ParamOr(1, self.rows) - 1, 0, self.rows - 1)
+		if top >= bot {
+			return
+		}
+		if self.useAlt {
+			self.alt.scrollTop = top
+			self.alt.scrollBottom = bot
+		} else {
+			self.main.scrollTop = top
+			self.main.scrollBottom = bot
+		}
+		self.SetCursor(0, 0, false)
+	}
+
+	fun DispatchCsi(var self, finalByte: U8) {
+		self.parser.FinalizeParams()
+		if self.parser.paramsOverflow || self.parser.intermCount > 0 {
+			return
+		}
+		let priv = self.parser.privateMarker
+		if priv == '?' as U8 {
+			if finalByte == 'h' as U8 {
+				self.HandleDecMode(true)
+			} else if finalByte == 'l' as U8 {
+				self.HandleDecMode(false)
+			}
+			return
+		}
+		if priv != 0u8 {
+			return
+		}
+
+		let r = self.CursorRow()
+		let c = self.CursorCol()
+		let fill = self.ActiveBlank()
+
+		match finalByte {
+			b'A' => self.SetCursor(r - self.parser.ParamOr(0, 1), c, false)
+			b'B' => self.SetCursor(r + self.parser.ParamOr(0, 1), c, false)
+			b'C' => self.SetCursor(r, c + self.parser.ParamOr(0, 1), false)
+			b'D' => self.SetCursor(r, c - self.parser.ParamOr(0, 1), false)
+			b'E' => self.SetCursor(r + self.parser.ParamOr(0, 1), 0, false)
+			b'F' => self.SetCursor(r - self.parser.ParamOr(0, 1), 0, false)
+			b'G' => self.SetCursor(r, self.parser.ParamOr(0, 1) - 1, false)
+			b'd' => self.SetCursor(self.parser.ParamOr(0, 1) - 1, c, false)
+			b'H' | b'f' => {
+				let tr = self.parser.ParamOr(0, 1) - 1
+				let tc = self.parser.ParamOr(1, 1) - 1
+				self.SetCursor(tr, tc, false)
+			}
+			b'J' => self.HandleCsiEraseDisplay(self.parser.RawParam(0, 0), r, c, fill)
+			b'K' => self.HandleCsiEraseLine(self.parser.RawParam(0, 0), r, c, fill)
+			b'L' => {
+				let top = self.GetScrollTop()
+				let bot = self.GetScrollBottom()
+				if r >= top && r <= bot {
+					self.ScrollDownRegion(r, bot, self.parser.ParamOr(0, 1))
+				}
+			}
+			b'M' => {
+				let top = self.GetScrollTop()
+				let bot = self.GetScrollBottom()
+				if r >= top && r <= bot {
+					self.ScrollUpRegion(r, bot, self.parser.ParamOr(0, 1))
+				}
+			}
+			b'S' => self.ScrollUpRegion(self.GetScrollTop(), self.GetScrollBottom(), self.parser.ParamOr(0, 1))
+			b'T' => self.ScrollDownRegion(self.GetScrollTop(), self.GetScrollBottom(), self.parser.ParamOr(0, 1))
+			b'@' => {
+				let n = ClampRange(self.parser.ParamOr(0, 1), 1, self.cols - c)
+				self.HandleCsiInsertChars(r, c, n, fill)
+			}
+			b'P' => {
+				let n = ClampRange(self.parser.ParamOr(0, 1), 1, self.cols - c)
+				self.HandleCsiDeleteChars(r, c, n, fill)
+			}
+			b'X' => {
+				let n = ClampRange(self.parser.ParamOr(0, 1), 1, self.cols - c)
+				self.ClearRangeCells(r, c, c + n, fill)
+			}
+			b'm' => self.HandleSgr()
+			b'r' => self.HandleCsiDecstbm()
+			b's' => self.SaveCursor()
+			b'u' => self.RestoreCursor()
+			b'n' => {
+				if self.parser.RawParam(0, 0) == 6 {
+					self.PushResponse("\x1B[" + (r + 1).ToString() + ";" + (c + 1).ToString() + "R")
+				}
+			}
+			_ => {}
+		}
+	}
+
+	fun DispatchOsc(var self) {
+		let n = self.parser.oscBuf.Len()
+		if n < 2 {
+			return
+		}
+		var semi: I64 = -1
+		var i: I64 = 0
+		for i < n {
+			if self.parser.oscBuf[i] == ';' as U8 {
+				semi = i
+				break
+			}
+			i += 1
+		}
+		if semi <= 0 {
+			return
+		}
+		// Only handle OSC 0 (icon+title) and OSC 2 (window title).
+		var cmd: I64 = 0
+		i = 0
+		for i < semi {
+			let d = self.parser.oscBuf[i]
+			if d < '0' as U8 || d > '9' as U8 {
+				return
+			}
+			cmd = cmd * 10 + (d as I64 - '0' as I64)
+			if cmd > 99 {
+				return
+			}
+			i += 1
+		}
+		if cmd != 0 && cmd != 2 {
+			return
+		}
+		let sb = StringBuilder.WithCapacity(n - semi)
+		i = semi + 1
+		for i < n {
+			let b = self.parser.oscBuf[i]
+			// Strip ASCII control characters from titles.
+			if b >= 0x20u8 && b != 0x7Fu8 {
+				sb.AppendByte(b)
+			}
+			i += 1
+		}
+		self.title = sb.Build()
+	}
+
+	fun ExecuteC0(var self, b: U8) {
+		if b == 0x08u8 { // BS
+			let c = self.CursorCol()
+			if c > 0 {
+				self.SetCursor(self.CursorRow(), c - 1, false)
+			}
+		} else if b == 0x09u8 { // HT (8-column tab stops)
+			let c = self.CursorCol()
+			let nextTab = (c / 8 + 1) * 8
+			let target = if nextTab >= self.cols {
+				self.cols - 1
+			} else {
+				nextTab
+			}
+			self.SetCursor(self.CursorRow(), target, false)
+		} else if b == 0x0Au8 || b == 0x0Bu8 || b == 0x0Cu8 { // LF / VT / FF
+			self.LineFeed()
+		} else if b == 0x0Du8 { // CR
+			self.SetCursor(self.CursorRow(), 0, false)
+		}
+	}
+}

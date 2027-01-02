@@ -8,10 +8,10 @@
 
 ```toml
 [dependencies]
-"lin-community/vt100" = "0.1.2"
+"lin-community/vt100" = "0.1.4"
 ```
 
-需要 Lin `>=0.22.0-rc.1`。
+需要 Lin `>=0.22.0`。
 
 ## 核心能力
 
@@ -22,21 +22,22 @@
 - **紧凑 `Cell` 与色彩模型（`src/cell.lin`）**：
   - `TermColor`：`Default`、ANSI-16 / xterm-256（`Indexed`）、24-bit 真彩（`Rgb`）。
   - 完整 SGR 样式位掩码与东亚 CJK / Emoji 宽字符（`width == 2` + `width == 0` 占位、行尾自动折行、半格覆盖自动清理孤儿格）。
-- **主屏 / 备用屏 / 环形回滚缓冲（`src/screen.lin`）**：
+- **主屏 / 备用屏 / 环形回滚缓冲（`src/screen*.lin`）**：
+  - 模块化拆分：`screen.lin`（核心状态与公开 API）、`screen_buffer.lin`（网格变更、`O(rows)` 行序滚动与回滚环）、`screen_sgr.lin`（SGR 与 DEC 私有模式）、`screen_csi.lin`（CSI/OSC/C0 分发）、`screen_feed.lin`（流式 VT500/UTF-8 驱动）、`screen_fast.lin`（统一 Ground 快路径）、`screen_render.lin`（文本提取与 FNV-1a 哈希）。
   - 硬边界视口（`MAX_COLS = 512`、`MAX_ROWS = 256`）与可复用环形回滚缓冲（`MAX_SCROLLBACK = 10000`，满环后零堆分配复用）。
   - 备用屏（`?1049h/l`、`?47h/l`、`?1047h/l`）、光标保存恢复、`DECSTBM`（`CSI r`）滚动区域、自动换行（`?7`）、光标显隐（`?25`）、括号粘贴（`?2004`）。
   - 完整 CSI 指令集、剥离控制字符的 OSC `0`/`2` 标题、脏行追踪（`IsRowDirty`/`ClearDirty`）、安全 `Resize` 与确定性 FNV-1a `ScreenHash64()`。
 
 ## 基准测试
 
-实测环境：`aarch64-macos`、`Lin 0.22.0-rc.1`、`lin bench . --opt speed --samples 5 --time 200ms`（100% 纯安全 Lin、**`0 unsafe`**，全部 4 项 **`0 B / 0 allocs/op`**；优化：`O(rows)` 逻辑行序 `rowOrder` 滚动旋转、回滚环 `AppendSlice` 批量拷贝、3 字节 UTF-8/CJK 与 CSI SGR 批处理快路径、Ground 内联 CR/LF 处理）：
+实测环境：`aarch64-macos`、`Lin 0.22.0`、`lin bench --opt speed --time 100ms --samples 3 --compare pre_opt .`（100% 纯安全 Lin、**`0 unsafe`**，全部 4 项 **`0 B / 0 allocs/op`**；`0.1.4` 优化：按物理行追踪 `rowUsed`/`rowHasWide` 实现稀疏行清空与裁剪回滚拷贝、统一 Ground 快路径内联 CR/LF/SGR/3-4 字节 UTF-8 与默认样式直写码点、`match` SGR 跳转表与 ASCII/CJK 优先 `CharDisplayWidth`）：
 
-| 基准项 | 基线 (`0.1.1`) | 优化后 (`0.1.2`) | 加速比 | 吞吐率 | B/op | allocs/op |
+| 基准项 | 基线 (`0.1.3`) | 优化后 (`0.1.4`) | 降幅 | 吞吐率 | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchFeedAsciiLog64KB` | `4.8 ms` (`13.0 MB/s`) | **`785.1 us`** | **`6.11×`** | **`79.7 MB/s`** | **`0 B`** | **`0`** |
-| `BenchScrollback10kLines` | `25.4 ms` (`4.9 MB/s`) | **`5.0 ms`** | **`5.08×`** | **`24.6 MB/s`** | **`0 B`** | **`0`** |
-| `BenchFeedUtf8Cjk16KB` | `2.3 ms` (`6.8 MB/s`, `148.9 KB / 73a`) | **`495.6 us`** | **`4.64×`** | **`31.6 MB/s`** | **`0 B`** | **`0`** |
-| `BenchFeedAnsiColored32KB` | `3.8 ms` (`8.3 MB/s`, `356.3 KB / 175a`) | **`1.4 ms`** | **`2.71×`** | **`23.0 MB/s`** | **`0 B`** | **`0`** |
+| `BenchFeedAsciiLog64KB` | `963.0 us` (`65.0 MB/s`) | **`630.0 us`** | **`-34.6%`** | **`99.3 MB/s`** | **`0 B`** | **`0`** |
+| `BenchFeedAnsiColored32KB` | `1.7 ms` (`18.1 MB/s`) | **`504.8 us`** | **`-70.7%`** | **`61.9 MB/s`** | **`0 B`** | **`0`** |
+| `BenchFeedUtf8Cjk16KB` | `601.5 us` (`26.0 MB/s`) | **`288.0 us`** | **`-52.1%`** | **`54.4 MB/s`** | **`0 B`** | **`0`** |
+| `BenchScrollback10kLines` | `6.0 ms` (`20.7 MB/s`) | **`4.6 ms`** | **`-23.5%`** | **`27.1 MB/s`** | **`0 B`** | **`0`** |
 
 ## 许可证
 

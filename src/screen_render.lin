@@ -1,0 +1,147 @@
+//! Viewport text rendering, scrollback text extraction, and deterministic FNV-1a hashing.
+
+fun Fnv1aU64(h: U64, v: U64) -> U64 {
+	(h ^ v) * 1099511628211u64
+}
+
+fun ColorHash(hIn: U64, c: TermColor) -> U64 {
+	match c {
+		.Default => Fnv1aU64(hIn, 0u64)
+		.Indexed(idx) => Fnv1aU64(Fnv1aU64(hIn, 1u64), idx as U64)
+		.Rgb(r, g, b) => {
+			var h = Fnv1aU64(hIn, 2u64)
+			h = Fnv1aU64(h, r as U64)
+			h = Fnv1aU64(h, g as U64)
+			Fnv1aU64(h, b as U64)
+		}
+	}
+}
+
+def Terminal {
+	pub fun ScrollbackLine(self, idx: I64) -> String {
+		if idx < 0 || idx >= self.sbLen || self.sbCap == 0 {
+			return ""
+		}
+		let slot = (self.sbHead + idx) % self.sbCap
+		let line = self.scrollback[slot]
+		var end = line.Len()
+		for end > 0 {
+			let c = line[end - 1]
+			if c.width == 0u8 || (c.cp == 32u32 && c.width == 1u8) {
+				end -= 1
+			} else {
+				break
+			}
+		}
+		var sb = StringBuilder.WithCapacity(end)
+		var i: I64 = 0
+		for i < end {
+			let c = line[i]
+			if c.width != 0u8 {
+				AppendUtf8(var sb, c.cp)
+			}
+			i += 1
+		}
+		sb.Build()
+	}
+
+	/// Returns the trimmed UTF-8 text of row `row`.
+	pub fun RowText(self, row: I64) -> String {
+		if row < 0 || row >= self.rows {
+			return ""
+		}
+		let phys = if self.useAlt {
+			self.alt.rowOrder[row]
+		} else {
+			self.main.rowOrder[row]
+		}
+		let used = if self.useAlt {
+			self.alt.rowUsed[phys]
+		} else {
+			self.main.rowUsed[phys]
+		}
+		let cells = if self.useAlt {
+			self.alt.cells.AsSlice()
+		} else {
+			self.main.cells.AsSlice()
+		}
+		let base = phys * self.cols
+		var end = if used < self.cols { used } else { self.cols }
+		for end > 0 {
+			let c = cells[base + end - 1]
+			if c.width == 0u8 || (c.cp == 32u32 && c.width == 1u8) {
+				end -= 1
+			} else {
+				break
+			}
+		}
+		var sb = StringBuilder.WithCapacity(end)
+		var col: I64 = 0
+		for col < end {
+			let c = cells[base + col]
+			if c.width != 0u8 {
+				AppendUtf8(var sb, c.cp)
+			}
+			col += 1
+		}
+		sb.Build()
+	}
+
+	/// Returns the full viewport text joined by `\n`.
+	pub fun PlainText(self) -> String {
+		let sb = StringBuilder.WithCapacity(self.rows * (self.cols + 1))
+		var r: I64 = 0
+		for r < self.rows {
+			if r > 0 {
+				sb.AppendByte('\n' as U8)
+			}
+			sb.Append(self.RowText(r))
+			r += 1
+		}
+		sb.Build()
+	}
+
+	/// Returns a deterministic FNV-1a 64-bit hash of screen dimensions, cursor, modes, title, and cells.
+	pub fun ScreenHash64(self) -> U64 {
+		var h: U64 = 14695981039346656037u64
+		h = Fnv1aU64(h, self.cols as U64)
+		h = Fnv1aU64(h, self.rows as U64)
+		h = Fnv1aU64(h, self.CursorRow() as U64)
+		h = Fnv1aU64(h, self.CursorCol() as U64)
+		h = Fnv1aU64(h, if self.useAlt { 1u64 } else { 0u64 })
+		h = Fnv1aU64(h, if self.cursorVisible { 1u64 } else { 0u64 })
+		h = Fnv1aU64(h, if self.bracketedPaste { 1u64 } else { 0u64 })
+		let tb = self.title.Bytes()
+		var i: I64 = 0
+		for i < tb.Len() {
+			h = Fnv1aU64(h, tb[i] as U64)
+			i += 1
+		}
+		let cells = if self.useAlt {
+			self.alt.cells.AsSlice()
+		} else {
+			self.main.cells.AsSlice()
+		}
+		let rowOrder = if self.useAlt {
+			self.alt.rowOrder.AsSlice()
+		} else {
+			self.main.rowOrder.AsSlice()
+		}
+		var r: I64 = 0
+		for r < self.rows {
+			let base = rowOrder[r] * self.cols
+			var c: I64 = 0
+			for c < self.cols {
+				let cell = cells[base + c]
+				h = Fnv1aU64(h, cell.cp as U64)
+				h = Fnv1aU64(h, cell.width as U64)
+				h = Fnv1aU64(h, cell.style as U64)
+				h = ColorHash(h, cell.fg)
+				h = ColorHash(h, cell.bg)
+				c += 1
+			}
+			r += 1
+		}
+		h
+	}
+}

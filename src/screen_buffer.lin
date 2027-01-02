@@ -1,0 +1,376 @@
+//! Grid mutation, scrollback ring buffer, logical row-order scrolling,
+//! line feed / reverse index, resize, and Unicode codepoint printing.
+
+fun ResizeScreen(old: ScreenState, oldCols: I64, oldRows: I64, newCols: I64, newRows: I64) -> ScreenState {
+	var next = NewScreenState(newCols, newRows)
+	let copyRows = if oldRows < newRows { oldRows } else { newRows }
+	let copyCols = if oldCols < newCols { oldCols } else { newCols }
+	var r: I64 = 0
+	for r < copyRows {
+		let oldPhys = old.rowOrder[r]
+		let oldBase = oldPhys * oldCols
+		let newBase = r * newCols
+		var c: I64 = 0
+		for c < copyCols {
+			next.cells[newBase + c] = old.cells[oldBase + c]
+			c += 1
+		}
+		// Never leave a dangling width-2 glyph at the clipped right edge.
+		if copyCols > 0 && next.cells[newBase + copyCols - 1].width == 2u8 {
+			next.cells[newBase + copyCols - 1] = DefaultBlankCell()
+		}
+		let prevUsed = old.rowUsed[oldPhys]
+		next.rowUsed[r] = if prevUsed < copyCols {
+			prevUsed
+		} else {
+			copyCols
+		}
+		next.rowHasWide[r] = old.rowHasWide[oldPhys]
+		r += 1
+	}
+	next.cursorRow = ClampRange(old.cursorRow, 0, newRows - 1)
+	next.cursorCol = ClampRange(old.cursorCol, 0, newCols - 1)
+	next.savedRow = ClampRange(old.savedRow, 0, newRows - 1)
+	next.savedCol = ClampRange(old.savedCol, 0, newCols - 1)
+	next.savedFg = old.savedFg
+	next.savedBg = old.savedBg
+	next.savedStyle = old.savedStyle
+	next.scrollTop = 0
+	next.scrollBottom = newRows - 1
+	next
+}
+
+fun ClearPhysRow(cells: Slice[Cell], rowUsed: Slice[I64], rowHasWide: Slice[Bool], phys: I64, cols: I64, fill: Cell) {
+	let defaultFill = IsDefaultBlank(fill)
+	let clearLen = if defaultFill { rowUsed[phys] } else { cols }
+	let base = phys * cols
+	var c: I64 = 0
+	for clearLen - c >= 4 {
+		let idx = base + c
+		cells[idx] = fill
+		cells[idx + 1] = fill
+		cells[idx + 2] = fill
+		cells[idx + 3] = fill
+		c += 4
+	}
+	for c < clearLen {
+		cells[base + c] = fill
+		c += 1
+	}
+	rowUsed[phys] = if defaultFill { 0 } else { cols }
+	rowHasWide[phys] = false
+}
+
+def Terminal {
+	fun PushScrollbackRow(var self, rowIdx: I64) {
+		if self.useAlt || self.sbCap == 0 {
+			return
+		}
+		let cols = self.cols
+		let phys = self.main.rowOrder[rowIdx]
+		let base = phys * cols
+		let used = self.main.rowUsed[phys]
+		let copyLen = if used < cols { used } else { cols }
+		let srcRow = self.main.cells.AsSlice()[base..base + copyLen]
+		// Reuse existing backing List[Cell] when overwriting an evicted ring slot (0 allocs!).
+		let targetSlot = if self.sbLen < self.sbCap {
+			let s = self.sbHead + self.sbLen
+			if s >= self.sbCap { s - self.sbCap } else { s }
+		} else {
+			self.sbHead
+		}
+		if targetSlot < self.scrollback.Len() {
+			let line = self.scrollback[targetSlot]
+			line.Clear()
+			line.AppendSlice(srcRow)
+		} else {
+			let line = List[Cell].WithCapacity(cols)
+			line.AppendSlice(srcRow)
+			self.scrollback.Push(line)
+		}
+		if self.sbLen < self.sbCap {
+			self.sbLen += 1
+		} else {
+			let nextHead = self.sbHead + 1
+			self.sbHead = if nextHead >= self.sbCap { 0 } else { nextHead }
+		}
+	}
+
+	fun ClearFullRowFast(var self, row: I64, fill: Cell) {
+		if self.useAlt {
+			let phys = self.alt.rowOrder[row]
+			ClearPhysRow(
+				self.alt.cells.AsSlice(),
+				self.alt.rowUsed.AsSlice(),
+				self.alt.rowHasWide.AsSlice(),
+				phys,
+				self.cols,
+				fill,
+			)
+			self.alt.dirty[row] = true
+		} else {
+			let phys = self.main.rowOrder[row]
+			ClearPhysRow(
+				self.main.cells.AsSlice(),
+				self.main.rowUsed.AsSlice(),
+				self.main.rowHasWide.AsSlice(),
+				phys,
+				self.cols,
+				fill,
+			)
+			self.main.dirty[row] = true
+		}
+	}
+
+	fun ClearRangeCells(var self, row: I64, colStart: I64, colEnd: I64, fill: Cell) {
+		if row < 0 || row >= self.rows {
+			return
+		}
+		let s = ClampRange(colStart, 0, self.cols)
+		let e = ClampRange(colEnd, 0, self.cols)
+		if e <= s {
+			return
+		}
+		if s == 0 && e == self.cols {
+			self.ClearFullRowFast(row, fill)
+			return
+		}
+		// Never leave dangling half of a double-width glyph at either boundary of the cleared span.
+		if self.CellAt(row, s).width == 0u8 && s > 0 {
+			self.SetCellRaw(row, s - 1, DefaultBlankCell())
+		}
+		if self.CellAt(row, e - 1).width == 2u8 && e < self.cols {
+			self.SetCellRaw(row, e, DefaultBlankCell())
+		}
+		let phys = if self.useAlt {
+			self.alt.rowOrder[row]
+		} else {
+			self.main.rowOrder[row]
+		}
+		let base = phys * self.cols
+		let cells = if self.useAlt {
+			self.alt.cells.AsSlice()
+		} else {
+			self.main.cells.AsSlice()
+		}
+		let rowUsed = if self.useAlt {
+			self.alt.rowUsed.AsSlice()
+		} else {
+			self.main.rowUsed.AsSlice()
+		}
+		let defaultFill = IsDefaultBlank(fill)
+		let limit = if defaultFill && rowUsed[phys] < e {
+			rowUsed[phys]
+		} else {
+			e
+		}
+		var c = s
+		for c < limit {
+			cells[base + c] = fill
+			c += 1
+		}
+		if !defaultFill && e > rowUsed[phys] {
+			rowUsed[phys] = e
+		}
+		self.MarkRowDirty(row)
+	}
+
+	fun ClearOrphanWide(var self, row: I64, col: I64) {
+		let cur = self.CellAt(row, col)
+		if cur.width == 2u8 && col + 1 < self.cols {
+			self.SetCellRaw(row, col + 1, DefaultBlankCell())
+		} else if cur.width == 0u8 && col > 0 {
+			self.SetCellRaw(row, col - 1, DefaultBlankCell())
+		}
+	}
+
+	fun ScrollUpRegion(var self, top: I64, bot: I64, countIn: I64) {
+		if top >= bot || top < 0 || bot >= self.rows {
+			return
+		}
+		let regionH = bot - top + 1
+		let count = ClampRange(countIn, 1, regionH)
+		let fill = self.ActiveBlank()
+
+		if top == 0 && !self.useAlt {
+			var k: I64 = 0
+			for k < count {
+				self.PushScrollbackRow(k)
+				k += 1
+			}
+		}
+
+		// O(rows) logical row-order rotation instead of O(rows * cols) cell copies.
+		let rowOrder = if self.useAlt {
+			self.alt.rowOrder.AsSlice()
+		} else {
+			self.main.rowOrder.AsSlice()
+		}
+		let dirty = if self.useAlt {
+			self.alt.dirty.AsSlice()
+		} else {
+			self.main.dirty.AsSlice()
+		}
+		if count == 1 {
+			let recycled = rowOrder[top]
+			var r = top
+			for r < bot {
+				rowOrder[r] = rowOrder[r + 1]
+				dirty[r] = true
+				r += 1
+			}
+			rowOrder[bot] = recycled
+			self.ClearFullRowFast(bot, fill)
+			return
+		}
+		var saved: Array[I64, 256] = Array.Zero()
+		var k: I64 = 0
+		for k < count {
+			saved[k] = rowOrder[top + k]
+			k += 1
+		}
+		var r = top
+		for r <= bot - count {
+			rowOrder[r] = rowOrder[r + count]
+			dirty[r] = true
+			r += 1
+		}
+		k = 0
+		for k < count {
+			let dstRow = bot - count + 1 + k
+			rowOrder[dstRow] = saved[k]
+			self.ClearFullRowFast(dstRow, fill)
+			k += 1
+		}
+	}
+
+	fun ScrollDownRegion(var self, top: I64, bot: I64, countIn: I64) {
+		if top >= bot || top < 0 || bot >= self.rows {
+			return
+		}
+		let regionH = bot - top + 1
+		let count = ClampRange(countIn, 1, regionH)
+		let fill = self.ActiveBlank()
+
+		let rowOrder = if self.useAlt {
+			self.alt.rowOrder.AsSlice()
+		} else {
+			self.main.rowOrder.AsSlice()
+		}
+		let dirty = if self.useAlt {
+			self.alt.dirty.AsSlice()
+		} else {
+			self.main.dirty.AsSlice()
+		}
+		if count == 1 {
+			let recycled = rowOrder[bot]
+			var r = bot
+			for r > top {
+				rowOrder[r] = rowOrder[r - 1]
+				dirty[r] = true
+				r -= 1
+			}
+			rowOrder[top] = recycled
+			self.ClearFullRowFast(top, fill)
+			return
+		}
+		var saved: Array[I64, 256] = Array.Zero()
+		var k: I64 = 0
+		for k < count {
+			saved[k] = rowOrder[bot - count + 1 + k]
+			k += 1
+		}
+		var r = bot
+		for r >= top + count {
+			rowOrder[r] = rowOrder[r - count]
+			dirty[r] = true
+			r -= 1
+		}
+		k = 0
+		for k < count {
+			let dstRow = top + k
+			rowOrder[dstRow] = saved[k]
+			self.ClearFullRowFast(dstRow, fill)
+			k += 1
+		}
+	}
+
+	fun LineFeed(var self) {
+		let r = self.CursorRow()
+		let c = self.CursorCol()
+		let bot = self.GetScrollBottom()
+		if r == bot {
+			self.ScrollUpRegion(self.GetScrollTop(), bot, 1)
+			self.SetCursor(r, c, false)
+		} else if r + 1 < self.rows {
+			self.SetCursor(r + 1, c, false)
+		}
+	}
+
+	fun ReverseIndex(var self) {
+		let r = self.CursorRow()
+		let c = self.CursorCol()
+		let top = self.GetScrollTop()
+		if r == top {
+			self.ScrollDownRegion(top, self.GetScrollBottom(), 1)
+			self.SetCursor(r, c, false)
+		} else if r > 0 {
+			self.SetCursor(r - 1, c, false)
+		}
+	}
+
+	fun PrintCodepoint(var self, cp: U32) {
+		let w = CharDisplayWidth(cp) as I64
+		if w == 0 {
+			return
+		}
+		if self.GetPendingWrap() {
+			if self.autoWrap {
+				self.SetCursor(self.CursorRow(), 0, false)
+				self.LineFeed()
+			} else {
+				self.SetCursor(self.CursorRow(), self.cols - 1, false)
+			}
+		}
+		var r = self.CursorRow()
+		var c = self.CursorCol()
+		if w == 2 && self.cols >= 2 && c == self.cols - 1 {
+			if !self.autoWrap {
+				return
+			}
+			self.ClearOrphanWide(r, c)
+			self.SetCellRaw(r, c, DefaultBlankCell())
+			self.MarkRowDirty(r)
+			self.SetCursor(r, 0, false)
+			self.LineFeed()
+			r = self.CursorRow()
+			c = 0
+		}
+		self.ClearOrphanWide(r, c)
+		let isDouble = w == 2 && c + 1 < self.cols
+		self.SetCellRaw(r, c, Cell{
+			cp: cp
+			width: if isDouble { 2u8 } else { 1u8 }
+			style: self.style
+			fg: self.fg
+			bg: self.bg
+		})
+		if isDouble {
+			self.ClearOrphanWide(r, c + 1)
+			self.SetCellRaw(r, c + 1, Cell{
+				cp: 0u32
+				width: 0u8
+				style: self.style
+				fg: self.fg
+				bg: self.bg
+			})
+		}
+		self.MarkRowDirty(r)
+		let step = if isDouble { 2 } else { 1 }
+		if c + step >= self.cols {
+			self.SetCursor(r, self.cols - 1, self.autoWrap)
+		} else {
+			self.SetCursor(r, c + step, false)
+		}
+	}
+}
